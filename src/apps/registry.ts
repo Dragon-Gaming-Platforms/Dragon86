@@ -41,6 +41,7 @@ export function createLauncher(wm: WindowManager) {
       icon: "folder",
       width: 860,
       height: 540,
+      session: { appId: "files" },
     });
     openFiles(win, path ?? vfs.HOME, {
       openFile: (p) => openFile(p),
@@ -100,6 +101,7 @@ export function createLauncher(wm: WindowManager) {
       icon: def.icon,
       width: def.width ?? 880,
       height: def.height ?? 600,
+      session: { appId: def.id },
     });
     openIframeApp(win, def, filePath);
     if (fullscreen) win.maximize();
@@ -112,6 +114,7 @@ export function createLauncher(wm: WindowManager) {
       icon: "settings",
       width: 860,
       height: 600,
+      session: { appId: "settings" },
     });
     openSettings(win, page);
   }
@@ -122,6 +125,7 @@ export function createLauncher(wm: WindowManager) {
       icon: "store",
       width: 940,
       height: 640,
+      session: { appId: "store" },
     });
     openStore(win);
   }
@@ -335,6 +339,12 @@ export function createLauncher(wm: WindowManager) {
 
   return {
     launch,
+    restoreSession: (appId: string) => {
+      /* Restrict restoration to ordinary app launchers. Never replay URLs,
+         terminal commands, file-open requests, or one-off proxied pages. */
+      const safe = new Set(["files", "settings", "store", ...IFRAME_APPS.map((app) => app.id), ...getFsApps().map((app) => app.id)]);
+      if (safe.has(appId)) launch[appId]?.();
+    },
     openFile,
     openWith,
     openFolder: (path: string) => openFilesAt(path),

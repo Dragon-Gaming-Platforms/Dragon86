@@ -2127,6 +2127,17 @@
   color: var(--text-primary);
   border-color: var(--text-secondary);
 }
+.store-health {
+  margin: 14px 0;
+  padding: 12px 14px;
+  border: 1px solid rgba(var(--theme-rgb), 0.32);
+  border-radius: 10px;
+  background: rgba(var(--theme-rgb), 0.07);
+  color: var(--text-secondary);
+  font-size: 0.84rem;
+}
+.store-health strong { color: var(--text-primary); }
+.store-health ul { margin: 8px 0 0; padding-left: 20px; line-height: 1.5; overflow-wrap: anywhere; }
 .store-empty,
 .store-error {
   display: flex;

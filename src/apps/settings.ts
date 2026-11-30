@@ -41,6 +41,8 @@ import {
   checkPassword,
 } from "../core/trash";
 import { logInfo } from "../core/log";
+import { grantedFiles, revokeFileGrant } from "../core/fs-access";
+import { isolationReport } from "../core/log";
 import { downloadBlob, exportFsSnapshot, importFsSnapshot, snapshotFilename } from "../core/fs-export";
 
 interface Page {
@@ -420,6 +422,20 @@ export function openSettings(win: Win, startPage?: string): void {
         const text = el("div", "app-list-text");
         text.append(el("strong", undefined, app.name), el("span", undefined, app.sub || app.id));
         row.append(text);
+        const grants = grantedFiles(app.id);
+        if (grants.length) {
+          const access = el("span", "app-list-opens", `File access: ${grants.join(", ")}`);
+          access.title = `This app can read these exact files until this page is reloaded.`;
+          row.append(access);
+          const revoke = el("button", "btn sm", "Revoke file access");
+          revoke.title = `Revoke ${grants.length} temporary file grant${grants.length === 1 ? "" : "s"}`;
+          revoke.addEventListener("click", async () => {
+            if (!(await showConfirm("Revoke app file access", `Stop ${app.name} from reading ${grants.join(", ")}?`, true))) return;
+            revokeFileGrant(app.id);
+            redrawList();
+          });
+          row.append(revoke);
+        }
         if (app.opens.length) {
           row.append(el("span", "app-list-opens", app.opens.map((o) => `.${o}`).join(" ")));
         }
@@ -853,13 +869,19 @@ export function openSettings(win: Win, startPage?: string): void {
       if (!file) return;
       const ok = await showConfirm(
         "Import filesystem",
-        `Write everything in "${file.name}" into the filesystem? Files with the same path are replaced; files the snapshot does not mention are left alone. For an exact restore, do a factory reset first and import after the reload. The page reloads when the import finishes.`,
+        `Write everything in "${file.name}" into the filesystem? Files with the same path are replaced; files the snapshot does not mention are left alone. Dragon86 will first download a safety snapshot of the current filesystem so you can recover if this is the wrong backup. For an exact restore, do a factory reset first and import after the reload. The page reloads when the import finishes.`,
         true,
       );
       if (!ok) return;
       importBtn.disabled = true;
       importBtn.textContent = "Importing…";
       try {
+        importNote.textContent = "Creating a pre-restore recovery snapshot…";
+        const before = await exportFsSnapshot((p) => {
+          importNote.textContent = `Packing safety snapshot… ${p.files} entries, ${formatBytes(p.bytes)} (${p.path})`;
+        });
+        downloadBlob(before.blob, snapshotFilename(new Date(), "pre-restore"));
+        logInfo("os", `pre-restore safety snapshot downloaded: ${before.files} entries, ${before.bytes} bytes`);
         const { files, bytes, skipped } = await importFsSnapshot(file, (p) => {
           importNote.textContent = `Restoring… ${p.files} entries, ${formatBytes(p.bytes)} so far (${p.path})`;
         });
@@ -923,6 +945,31 @@ export function openSettings(win: Win, startPage?: string): void {
     });
     row.append(toggle);
     host.append(row, note("Eruda runs from public/vendor/eruda; no third-party script is fetched. Reloading applies the startup preference."));
+
+    host.append(section("Diagnostics", "Copy a small local report for troubleshooting. It includes browser capabilities and deployment details, not filesystem contents, saved URLs, or credentials."));
+    const report = el("pre", "settings-note");
+    report.style.whiteSpace = "pre-wrap";
+    report.style.overflowWrap = "anywhere";
+    const copy = el("button", "btn", "Refresh and copy diagnostics");
+    copy.addEventListener("click", async () => {
+      const storage = await navigator.storage?.estimate?.().catch(() => undefined);
+      const data = {
+        ...isolationReport(),
+        baseUrl: import.meta.env.BASE_URL,
+        storage: storage ? { usage: storage.usage ?? null, quota: storage.quota ?? null } : null,
+        filesystemApps: getFsApps().length,
+        timestamp: new Date().toISOString(),
+      };
+      const text = JSON.stringify(data, null, 2);
+      report.textContent = text;
+      try {
+        await navigator.clipboard.writeText(text);
+        copy.textContent = "Copied diagnostics";
+      } catch {
+        copy.textContent = "Report ready — select and copy the text";
+      }
+    });
+    host.append(copy, report);
   }
 
   function renderAi(host: HTMLElement): void {

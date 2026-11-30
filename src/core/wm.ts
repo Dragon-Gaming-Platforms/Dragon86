@@ -12,6 +12,8 @@ export interface WindowOpts {
   x?: number;
   y?: number;
   onClose?: () => void;
+  /** Safe, serializable launch data used to reopen this window after restart. */
+  session?: { appId: string; args?: Record<string, string> };
 }
 
 export interface Win {
@@ -41,6 +43,7 @@ interface WinState {
   restore: { x: number; y: number; w: number; h: number } | null;
   zIndex: number;
   closeHooks: Set<() => void>;
+  session: { appId: string; args?: Record<string, string> } | null;
 }
 
 type WmListener = (states: { id: number; title: string; icon: string; minimized: boolean; focused: boolean }[]) => void;
@@ -51,6 +54,9 @@ export class WindowManager {
   private zCounter = 100;
   private listeners = new Set<WmListener>();
   private container: HTMLElement;
+  private sessionTimer = 0;
+  private restoring = false;
+  private readonly sessionKey = "d86.workspace.v1";
 
   constructor(container: HTMLElement) {
     this.container = container;
@@ -71,6 +77,68 @@ export class WindowManager {
       focused: s.id === focused,
     }));
     for (const fn of this.listeners) fn(list);
+    this.saveSession();
+  }
+
+  /** Save only explicitly opted-in apps; never persist arbitrary file or URL launches. */
+  private saveSession(): void {
+    if (this.restoring) return;
+    window.clearTimeout(this.sessionTimer);
+    this.sessionTimer = window.setTimeout(() => {
+      try {
+        const session = [...this.states.values()]
+          .filter((state) => state.session)
+          .map((state) => ({
+            appId: state.session!.appId,
+            args: state.session!.args,
+            bounds: {
+              x: state.frame.offsetLeft,
+              y: state.frame.offsetTop,
+              width: state.frame.offsetWidth,
+              height: state.frame.offsetHeight,
+              maximized: state.maximized,
+            },
+          }));
+        localStorage.setItem(this.sessionKey, JSON.stringify(session));
+      } catch { /* storage may be disabled or full; session restore is best effort */ }
+    }, 250);
+  }
+
+  /** Reopen the last workspace once the launcher has finished registering apps. */
+  restoreSession(launch: (appId: string, args?: Record<string, string>) => void): void {
+    let entries: unknown;
+    try { entries = JSON.parse(localStorage.getItem(this.sessionKey) ?? "[]"); }
+    catch { return; }
+    if (!Array.isArray(entries)) return;
+    this.restoring = true;
+    try {
+      for (const item of entries.slice(0, 20)) {
+        if (!item || typeof item.appId !== "string" || !/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(item.appId)) continue;
+        const args = item.args && typeof item.args === "object" && !Array.isArray(item.args)
+          ? Object.fromEntries(Object.entries(item.args).filter(([key, value]) => /^[a-zA-Z0-9_-]{1,40}$/.test(key) && typeof value === "string").map(([key, value]) => [key, (value as string).slice(0, 500)]))
+          : undefined;
+        const before = new Set(this.states.keys());
+        try {
+          launch(item.appId, args);
+          const created = [...this.states.values()].find((state) => !before.has(state.id));
+          const bounds = item.bounds;
+          if (created && bounds && typeof bounds === "object") {
+            const b = bounds as Record<string, unknown>;
+            const finite = (value: unknown, fallback: number) => typeof value === "number" && Number.isFinite(value) ? value : fallback;
+            const width = Math.max(320, Math.min(finite(b.width, created.frame.offsetWidth), window.innerWidth - 16));
+            const height = Math.max(200, Math.min(finite(b.height, created.frame.offsetHeight), window.innerHeight - 56));
+            created.frame.style.left = `${Math.max(0, Math.min(finite(b.x, 20), window.innerWidth - width))}px`;
+            created.frame.style.top = `${Math.max(0, Math.min(finite(b.y, 20), window.innerHeight - 40))}px`;
+            created.frame.style.width = `${width}px`;
+            created.frame.style.height = `${height}px`;
+            if (b.maximized === true) this.toggleMaximize(created.id);
+          }
+        } catch { /* unavailable app: continue restoring the rest */ }
+      }
+    } finally {
+      this.restoring = false;
+      this.saveSession();
+    }
   }
 
   private focusedId(): number | null {
@@ -140,6 +208,7 @@ export class WindowManager {
       zIndex: ++this.zCounter,
       win: null as unknown as Win,
       closeHooks: new Set<() => void>(),
+      session: opts.session ?? null,
     };
     frame.style.zIndex = String(state.zIndex);
 

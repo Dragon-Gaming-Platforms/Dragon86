@@ -71,6 +71,22 @@ export function isGranted(appId: string, path: string): boolean {
   return (grants.get(appId) ?? []).includes(path);
 }
 
+/** Exact files currently shared with an app (session-scoped). */
+export function grantedFiles(appId: string): string[] {
+  return [...(grants.get(appId) ?? [])];
+}
+
+/** Revoke one exact grant, or every file grant for an app. */
+export function revokeFileGrant(appId: string, path?: string): void {
+  if (path === undefined) {
+    grants.delete(appId);
+    return;
+  }
+  const remaining = (grants.get(appId) ?? []).filter((item) => item !== path);
+  if (remaining.length) grants.set(appId, remaining);
+  else grants.delete(appId);
+}
+
 export interface AppRef {
   id: string;
   dir: string;

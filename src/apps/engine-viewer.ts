@@ -35,7 +35,7 @@ import { logInfo, logWarn } from "../core/log";
 import type { Win } from "../core/wm";
 import type { EngineScreen, TerminalBackend } from "../bridge/engine";
 import { rowsWithText } from "../bridge/v86-screen";
-import { scancodesForEvent, scancodesForText } from "../bridge/v86-keys";
+import { scancodesFor, scancodesForEvent, scancodesForText } from "../bridge/v86-keys";
 import { retainEngineForViewer } from "../bridge/engine-lifecycle";
 
 /** The machine last handed to the viewer, so the start menu can find one. */
@@ -88,7 +88,7 @@ export function openEngineViewer(win: Win, backend?: TerminalBackend | null): vo
     "div",
     "engine-hint",
     "The machine's own console — click it and type. Keys go to the guest's keyboard; " +
-      "it has its own login shell here, separate from the Terminal's.",
+      "it has its own login shell here, separate from the Terminal's. Gamepad: focus this screen, then use the D-pad or left stick; A/B/X/Y map to Enter/Escape/Space/Tab.",
   );
   root.append(stage, hint, status);
   win.el.append(root);
@@ -96,6 +96,7 @@ export function openEngineViewer(win: Win, backend?: TerminalBackend | null): vo
   const ctx = canvas.getContext("2d");
   const seen = { key: "", scale: 0 };
   let timer: number | null = null;
+  let gamepadTimer: number | null = null;
   let alive = true;
   /** The machine's own display element, once it has one. */
   let mounted: HTMLElement | null = null;
@@ -197,6 +198,33 @@ export function openEngineViewer(win: Win, backend?: TerminalBackend | null): vo
 
   const onKeyDown = (event: KeyboardEvent) => onKey(event, true);
   const onKeyUp = (event: KeyboardEvent) => onKey(event, false);
+
+  /* Standard Gamepad API mapping shared with the viewer keyboard path:
+     D-pad/left stick → arrows; A → Enter; B → Escape; X → Space; Y → Tab.
+     Poll only while this viewer owns keyboard focus and always release held
+     guest keys on blur/disconnect, so controllers never type into the OS. */
+  const gamepadHeld = new Set<string>();
+  const pollGamepad = (): void => {
+    const live = keyTarget();
+    const next = new Set<string>();
+    if (focused() && live && navigator.getGamepads) {
+      const pad = Array.from(navigator.getGamepads()).find((candidate) => candidate?.connected);
+      if (pad) {
+        if (pad.axes[0] < -0.55 || pad.buttons[14]?.pressed) next.add("ArrowLeft");
+        if (pad.axes[0] > 0.55 || pad.buttons[15]?.pressed) next.add("ArrowRight");
+        if (pad.axes[1] < -0.55 || pad.buttons[12]?.pressed) next.add("ArrowUp");
+        if (pad.axes[1] > 0.55 || pad.buttons[13]?.pressed) next.add("ArrowDown");
+        for (const [index, code] of [[0, "Enter"], [1, "Escape"], [2, "Space"], [3, "Tab"]] as const) {
+          if (pad.buttons[index]?.pressed) next.add(code);
+        }
+      }
+    }
+    const target = keyTarget();
+    for (const code of gamepadHeld) if (!next.has(code)) target?.sendScancodes?.(scancodesFor(code, false));
+    for (const code of next) if (!gamepadHeld.has(code)) target?.sendScancodes?.(scancodesFor(code, true));
+    gamepadHeld.clear();
+    for (const code of next) gamepadHeld.add(code);
+  };
 
   /**
    * Pasting into the console: a text console has no "insert this string" call,
@@ -530,6 +558,7 @@ export function openEngineViewer(win: Win, backend?: TerminalBackend | null): vo
 
   tick();
   timer = window.setInterval(tick, FRAME_MS);
+  gamepadTimer = window.setInterval(pollGamepad, 50);
   {
     const live = current();
     logInfo(
@@ -551,6 +580,10 @@ export function openEngineViewer(win: Win, backend?: TerminalBackend | null): vo
 
   win.setOnClose(() => {
     alive = false;
+    if (gamepadTimer !== null) window.clearInterval(gamepadTimer);
+    gamepadTimer = null;
+    for (const code of gamepadHeld) current()?.sendScancodes?.(scancodesFor(code, false));
+    gamepadHeld.clear();
     releaseMachine();
     releaseMachine = () => {};
     retainedMachine = null;

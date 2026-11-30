@@ -259,6 +259,49 @@ $("transport").addEventListener("change", () => {
 	settings.transport = $("transport").value;
 	updateConnectionMeta();
 });
+$("test-connection").addEventListener("click", async () => {
+	const input = $("wisp").value.trim();
+	let relay;
+	try { relay = new URL(input); } catch {
+		setStatus("Relay diagnostic: enter a valid WebSocket URL first.", true);
+		$("wisp").focus();
+		return;
+	}
+	if (!["wss:", "ws:"].includes(relay.protocol) || !relay.host) {
+		setStatus("Relay diagnostic: use wss:// (recommended) or ws:// with a hostname.", true);
+		return;
+	}
+	if (relay.protocol === "ws:" && location.protocol === "https:") {
+		setStatus("Relay diagnostic: ws:// is blocked from this secure page; use wss://.", true);
+		return;
+	}
+	const button = $("test-connection");
+	button.disabled = true;
+	setStatus(`Testing WebSocket reachability to ${relay.host}…`);
+	const started = performance.now();
+	await new Promise((resolve) => {
+		let socket;
+		let done = false;
+		const finish = (ok, message) => {
+			if (done) return;
+			done = true;
+			clearTimeout(timer);
+			try { socket?.close(); } catch { /* already closed */ }
+			setStatus(message, !ok);
+			resolve();
+		};
+		const timer = setTimeout(() => finish(false, `Relay test timed out after 8 seconds. Check the URL, relay availability, and network/firewall rules.`), 8000);
+		try {
+			socket = new WebSocket(relay.href);
+			socket.onopen = () => finish(true, `Relay reachable in ${Math.round(performance.now() - started)} ms. This checks the WebSocket handshake; transport initialization is verified when reconnecting.`);
+			socket.onerror = () => finish(false, `Relay connection failed. Browser WebSocket errors hide details; check the URL, TLS certificate, relay status, and whether the selected server supports Wisp.`);
+		} catch (error) {
+			finish(false, `Could not open relay socket: ${error?.message || error}`);
+		}
+	});
+	button.disabled = false;
+});
+
 $("save-settings").addEventListener("click", () => {
 	const relayInput = $("wisp").value.trim() || defaults.wisp;
 	let relay;
