@@ -100,6 +100,9 @@ async function boot(): Promise<void> {
     openWith: (p, id) => launcher.openWith(p, id),
   });
 
+  /* Restore only the explicitly allow-listed app windows after launchers exist. */
+  wm.restoreSession((appId) => launcher.restoreSession(appId));
+
   onFsAppsChange(() => {
     void launcher.refreshApps().then(() => refreshDesktops());
   });

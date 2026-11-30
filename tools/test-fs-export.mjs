@@ -64,6 +64,7 @@ check("entry count counted", files > 0, `files=${files}`);
 check("byte count counted", bytes >= 3000 + 12 + 9, `bytes=${bytes}`);
 check("progress fired", progressCalls > 0);
 check("filename looks right", /^dragon86-fs-\d{8}-\d{4}\.tar\.gz$/.test(snapshotFilename()));
+check("pre-restore safety backups have a distinct, safe filename", /^dragon86-pre-restore-\d{8}-\d{4}\.tar\.gz$/.test(snapshotFilename(new Date(), "pre-restore")) && !snapshotFilename(new Date(), "../bad").includes("../"));
 
 /* ---------- 1) the authority: GNU tar reads it ---------- */
 

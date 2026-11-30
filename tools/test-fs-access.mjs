@@ -9,6 +9,8 @@ import {
   decideOpenRead,
   grantFile,
   isGranted,
+  grantedFiles,
+  revokeFileGrant,
   parseRequester,
   resolvePath,
 } from "../src/core/fs-access.ts";
@@ -90,6 +92,11 @@ check("anything else is unknown", parseRequester("app:").kind === "unknown" && p
 /* Grants are bounded */
 for (let i = 0; i < 70; i++) grantFile("bulk", `/home/user/f${i}.bin`);
 check("grants keep the newest 64", isGranted("bulk", "/home/user/f69.bin") && !isGranted("bulk", "/home/user/f0.bin"));
+check("permission UI can list exact file grants", grantedFiles("cheerpj").includes("/home/user/Downloads/game.jar"));
+revokeFileGrant("cheerpj", "/home/user/Downloads/game.jar");
+check("a single exact file grant can be revoked", !isGranted("cheerpj", "/home/user/Downloads/game.jar"));
+revokeFileGrant("bulk");
+check("all file grants for one app can be revoked", grantedFiles("bulk").length === 0);
 
 for (const r of results) console.log(`[${r.ok ? "PASS" : "FAIL"}] ${r.name}${r.detail ? "  (" + r.detail + ")" : ""}`);
 const failed = results.filter((r) => !r.ok).length;

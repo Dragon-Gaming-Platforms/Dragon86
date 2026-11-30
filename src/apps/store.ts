@@ -114,6 +114,35 @@ interface AppManifest {
 
 type Tab = "home" | "apps" | "games" | "installed";
 
+/** Lightweight, non-destructive catalog integrity checks for the Store UI. */
+export function inspectStoreCatalog(catalog: Catalog): string[] {
+  const warnings: string[] = [];
+  const seen = new Set<string>();
+  for (const [index, app] of catalog.apps.entries()) {
+    const label = typeof app?.name === "string" && app.name.trim() ? app.name.trim() : `entry ${index + 1}`;
+    if (!app || typeof app !== "object") {
+      warnings.push(`${label}: entry is not an object`);
+      continue;
+    }
+    if (typeof app.id !== "string" || !/^[a-z0-9][a-z0-9_-]{0,63}$/i.test(app.id)) warnings.push(`${label}: invalid app id`);
+    else if (seen.has(app.id)) warnings.push(`${label}: duplicate id "${app.id}"`);
+    else seen.add(app.id);
+    if (typeof app.name !== "string" || !app.name.trim()) warnings.push(`${label}: missing display name`);
+    for (const file of app.files ?? []) {
+      if (typeof file !== "string" || !file || file.startsWith("/") || file.split(/[\\/]/).includes("..")) {
+        warnings.push(`${label}: unsafe or empty file path in catalog`);
+        break;
+      }
+    }
+    for (const [field, value] of [["hosted URL", app.scramjetUrl], ["external URL", app.externalUrl]] as const) {
+      if (!value) continue;
+      try { if (new URL(value).protocol !== "https:") warnings.push(`${label}: ${field} must use HTTPS`); }
+      catch { warnings.push(`${label}: invalid ${field}`); }
+    }
+  }
+  return warnings;
+}
+
 export function openStore(win: Win): void {
   const root = el("div", "app-root");
   const status = el("div", "app-statusbar", "App Store");
@@ -150,6 +179,7 @@ export function openStore(win: Win): void {
   let query = "";
   let catalog: Catalog | null = null;
   let loadError = "";
+  let catalogWarnings: string[] = [];
   /** Apps found on disk that the catalog does not mention (installed by hand). */
   let localApps: StoreApp[] = [];
   /** id → done/total while an install is running. `label` carries byte
@@ -236,7 +266,8 @@ export function openStore(win: Win): void {
       if (!Array.isArray(parsed.apps)) throw new Error("store.json has no apps array");
       catalog = parsed;
       loadError = "";
-      logInfo("store", `catalog loaded: ${parsed.apps.length} apps from ${url}`);
+      catalogWarnings = inspectStoreCatalog(parsed);
+      logInfo("store", `catalog loaded: ${parsed.apps.length} apps from ${url}; ${catalogWarnings.length} health warning(s)`);
       /* Each app's own manifest says where its source gets dumped. */
       await Promise.all(
         parsed.apps.map(async (app) => {
@@ -452,6 +483,17 @@ export function openStore(win: Win): void {
     if (!catalog) return;
 
     const list = visibleApps();
+
+    if (catalogWarnings.length && tab === "home" && !query) {
+      const health = el("section", "store-health");
+      health.setAttribute("aria-label", "Catalog health warnings");
+      health.append(el("strong", undefined, `Catalog health: ${catalogWarnings.length} warning${catalogWarnings.length === 1 ? "" : "s"}`));
+      const list = el("ul");
+      for (const warning of catalogWarnings.slice(0, 12)) list.append(el("li", undefined, warning));
+      if (catalogWarnings.length > 12) list.append(el("li", undefined, `${catalogWarnings.length - 12} more warning(s)`));
+      health.append(list);
+      content.append(health);
+    }
 
     if (tab === "home" && !query) {
       /* No "featured" list and no "top picks this week": the catalog has no

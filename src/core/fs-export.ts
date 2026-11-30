@@ -220,9 +220,10 @@ export async function exportFsSnapshot(onProgress?: (p: ExportProgress) => void)
 }
 
 /** Name the snapshot after the moment it was taken. */
-export function snapshotFilename(now = new Date()): string {
+export function snapshotFilename(now = new Date(), label = "fs"): string {
   const p = (n: number) => String(n).padStart(2, "0");
-  return `dragon86-fs-${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}-${p(now.getHours())}${p(now.getMinutes())}.tar.gz`;
+  const safeLabel = /^[a-z0-9-]{1,24}$/i.test(label) ? label : "fs";
+  return `dragon86-${safeLabel}-${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}-${p(now.getHours())}${p(now.getMinutes())}.tar.gz`;
 }
 
 /** Hand a Blob to the browser as a download. */

@@ -71,7 +71,9 @@
 			.field { display: grid; gap: 5px; min-width: 0; }
 			.field label { color: #c5c9d2; font-size: 10px; font-weight: 700; }
 			.field input, .field select { width: 100%; min-height: 33px; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface-input); color: var(--text); font-size: 11px; }
-			#save-settings { min-height: 33px; padding: 0 10px; border: 1px solid rgba(240,68,80,.5); border-radius: 6px; background: var(--accent-soft); color: #ff9da4; cursor: pointer; font-size: 10px; font-weight: 750; white-space: nowrap; }
+			.settings-actions { display: flex; gap: 6px; }
+			.settings-actions button { min-height: 33px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface-raised); color: var(--text); cursor: pointer; font-size: 10px; font-weight: 700; white-space: nowrap; }
+			#save-settings { border-color: rgba(240,68,80,.5); background: var(--accent-soft); color: #ff9da4; }
 			.settings-foot { margin-top: 10px; color: #b8bdc8; font-size: 10px; line-height: 1.45; }
 			.settings-foot b { color: #f28d95; }
 			#statusbar { display: flex; align-items: center; gap: 6px; flex: 0 0 19px; min-height: 19px; padding: 0 8px; background: #12141a; border-bottom: 1px solid var(--line); }
@@ -128,7 +130,7 @@
 			<div class="settings-grid">
 				<div class="field"><label for="wisp">Shared Wisp relay</label><input id="wisp" type="url" spellcheck="false" autocomplete="url" /></div>
 				<div class="field"><label for="transport">Transport protocol</label><select id="transport"><option value="epoxy">Epoxy · recommended</option><option value="libcurl">libcurl</option></select></div>
-				<button id="save-settings" type="button">Save &amp; reconnect</button>
+				<div class="settings-actions"><button id="test-connection" type="button">Test relay</button><button id="save-settings" type="button">Save &amp; reconnect</button></div>
 			</div>
 			<div class="settings-foot"><b>Privacy note:</b> your proxied traffic passes through the relay you choose. The default Wisp endpoint is public and shared with the v86 guest network. Use a relay you trust; self-hosting provides the strongest control.</div>
 		</section>
