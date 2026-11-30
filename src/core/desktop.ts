@@ -13,7 +13,8 @@
  */
 
 import { el, icon, attachLongPress, attachDoubleTap } from "./dom";
-import { showContextMenu, showInput, type CtxItem } from "./dialog";
+import { showConfirm, showContextMenu, showInput, type CtxItem } from "./dialog";
+import { renameEntry } from "./entry-names";
 import { getSettings, onSettingsChange } from "./settings";
 import * as vfs from "./vfs";
 import { openersFor, isDefault, extOf } from "./filetypes";
@@ -460,7 +461,13 @@ export function buildDesktop(getApps: () => AppShortcut[], handlers: DesktopHand
           onClick: async () => {
             const name = await showInput("Rename", "New name:", vfs.baseName(filePath));
             if (!name || name === vfs.baseName(filePath)) return;
-            await vfs.renamePath(filePath, vfs.join(vfs.SPECIAL_DIRS.Desktop, name));
+            const outcome = await renameEntry(filePath, vfs.SPECIAL_DIRS.Desktop, name, (n) =>
+              showConfirm("Replace file", `Replace “${n}” on the desktop?`, true),
+            );
+            if (!outcome.ok) {
+              notify({ title: "Not renamed", body: outcome.message, icon: "info", timeout: 5000 });
+              return;
+            }
             void refreshIcons();
           },
         });

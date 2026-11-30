@@ -90,15 +90,6 @@ function safeRelative(raw: string): string | null {
   return parts.length ? parts.join("/") : null;
 }
 
-async function exists(path: string): Promise<boolean> {
-  try {
-    await vfs.exists(path);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 /**
  * Unpack `path` into `destDir`.
  *
@@ -134,7 +125,8 @@ export async function extractArchive(path: string, destDir: string, options: { o
       continue;
     }
 
-    if (!options.overwrite && (await exists(target))) {
+    /* vfs.exists returns a boolean (it does not throw), so test it directly. */
+    if (!options.overwrite && (await vfs.exists(target))) {
       result.skipped.push(entry.path);
       continue;
     }
