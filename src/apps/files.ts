@@ -21,6 +21,7 @@ import { onDesktop, setOnDesktop } from "../core/desktop-apps";
 import { notify } from "../core/toast";
 import { refreshDesktops } from "../core/desktop";
 import { archiveBaseName, isArchiveName } from "../core/archive";
+import { renameEntry } from "../core/entry-names";
 import { extractArchive, extractDirFor } from "../core/archive-fs";
 import { createZipArchive, type ZipFile } from "../core/archive-write";
 import { downloadBlob } from "../core/fs-export";
@@ -319,7 +320,13 @@ export function openFiles(win: Win, startPath: string, handlers: FilesHandlers):
       onClick: async () => {
         const name = await showInput("Rename", "New name:", entry.name);
         if (!name || name === entry.name) return;
-        await vfs.renamePath(entry.path, vfs.join(cwd, name));
+        const outcome = await renameEntry(entry.path, cwd, name, (n) =>
+          showConfirm("Replace file", `Replace “${n}” in ${cwd}?`, true),
+        );
+        if (!outcome.ok) {
+          status.textContent = outcome.message;
+          return;
+        }
         refreshDesktops();
         void render();
       },

@@ -22,6 +22,7 @@ import { fs } from "@zenfs/core";
 import * as vfs from "./vfs";
 import { logInfo, logWarn } from "./log";
 import { showConfirm, showInput } from "./dialog";
+import { freeSiblingPath } from "./entry-names";
 
 export const TRASH = `${vfs.HOME}/trash`;
 
@@ -202,8 +203,11 @@ export async function restore(name: string): Promise<string | null> {
   const index = await readIndex();
   const record = index[name];
   const from = record?.from ?? `${vfs.HOME}/${name}`;
-  const target = (await vfs.exists(vfs.parentOf(from))) ? from : `${vfs.HOME}/${name}`;
+  const wanted = (await vfs.exists(vfs.parentOf(from))) ? from : `${vfs.HOME}/${name}`;
   try {
+    /* rename() would silently replace whatever now sits at the original
+       path. Restore beside it under a free name instead. */
+    const target = await freeSiblingPath(wanted);
     await fs.promises.rename(`${TRASH}/${name}`, target);
     delete index[name];
     await writeIndex(index);
