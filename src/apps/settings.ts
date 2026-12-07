@@ -43,7 +43,7 @@ import {
 import { logInfo } from "../core/log";
 import { grantedFiles, revokeFileGrant } from "../core/fs-access";
 import { isolationReport } from "../core/log";
-import { downloadBlob, exportFsSnapshot, importFsSnapshot, snapshotFilename } from "../core/fs-export";
+import { downloadBlob, exportFsSnapshot, importFsSnapshot, inspectFsSnapshot, snapshotFilename, type SnapshotInspection } from "../core/fs-export";
 
 interface Page {
   id: string;
@@ -867,21 +867,37 @@ export function openSettings(win: Win, startPage?: string): void {
     picker.addEventListener("change", async () => {
       const file = picker.files?.[0];
       if (!file) return;
+      importNote.textContent = `Validating ${file.name} before changing the filesystem…`;
+      let preview: SnapshotInspection;
+      try {
+        preview = await inspectFsSnapshot(file);
+      } catch (err) {
+        importNote.textContent = `Archive validation failed; nothing was changed: ${(err as Error).message}`;
+        return;
+      }
+      const examples = preview.samplePaths.length ? `\n\nExamples: ${preview.samplePaths.join(", ")}` : "";
+      const skipped = preview.skipped ? `\n\n${preview.skipped} unsupported, unsafe, or scratch-path entr${preview.skipped === 1 ? "y will" : "ies will"} be skipped.` : "";
       const ok = await showConfirm(
         "Import filesystem",
-        `Write everything in "${file.name}" into the filesystem? Files with the same path are replaced; files the snapshot does not mention are left alone. Dragon86 will first download a safety snapshot of the current filesystem so you can recover if this is the wrong backup. For an exact restore, do a factory reset first and import after the reload. The page reloads when the import finishes.`,
+        `Archive validated: ${preview.entries} entries and ${formatBytes(preview.bytes)} of file data will be restored from "${file.name}". Same-path entries are replaced; other files stay untouched.${examples}${skipped}\n\nDragon86 will first download a safety snapshot of the current filesystem. For an exact restore, factory reset first and import after the reload.`,
         true,
       );
-      if (!ok) return;
+      if (!ok) {
+        importNote.textContent = "Import cancelled; the filesystem was not changed.";
+        return;
+      }
       importBtn.disabled = true;
       importBtn.textContent = "Importing…";
+      let safetyFilename: string | null = null;
       try {
         importNote.textContent = "Creating a pre-restore recovery snapshot…";
         const before = await exportFsSnapshot((p) => {
           importNote.textContent = `Packing safety snapshot… ${p.files} entries, ${formatBytes(p.bytes)} (${p.path})`;
         });
-        downloadBlob(before.blob, snapshotFilename(new Date(), "pre-restore"));
-        logInfo("os", `pre-restore safety snapshot downloaded: ${before.files} entries, ${before.bytes} bytes`);
+        const snapshotName = snapshotFilename(new Date(), "pre-restore");
+        downloadBlob(before.blob, snapshotName);
+        safetyFilename = snapshotName;
+        logInfo("os", `pre-restore safety snapshot downloaded as ${snapshotName}: ${before.files} entries, ${before.bytes} bytes`);
         const { files, bytes, skipped } = await importFsSnapshot(file, (p) => {
           importNote.textContent = `Restoring… ${p.files} entries, ${formatBytes(p.bytes)} so far (${p.path})`;
         });
@@ -889,7 +905,7 @@ export function openSettings(win: Win, startPage?: string): void {
         importNote.textContent = `Done: ${files} entries, ${formatBytes(bytes)} of file data restored${skipped ? ` (${skipped} entries skipped — see the console)` : ""}. Reloading so every app sees the imported state…`;
         setTimeout(() => window.location.reload(), 1500);
       } catch (err) {
-        importNote.textContent = `Import failed: ${(err as Error).message}`;
+        importNote.textContent = `Import failed: ${(err as Error).message}${safetyFilename ? ` The safety snapshot was downloaded as ${safetyFilename}; if any entries were written, import that snapshot to recover.` : " No safety snapshot was completed."}`;
         importBtn.disabled = false;
         importBtn.textContent = "Import filesystem";
       }
