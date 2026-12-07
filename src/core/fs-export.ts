@@ -264,6 +264,16 @@ class ByteReader {
     this.reader = reader;
   }
 
+  /** Discard exactly `n` bytes without retaining a whole file in memory. */
+  async skip(n: number): Promise<void> {
+    while (n > 0) {
+      const size = Math.min(n, 64 * 1024);
+      const chunk = await this.take(size);
+      if (!chunk) throw new Error("archive ends mid-entry");
+      n -= chunk.byteLength;
+    }
+  }
+
   /** Exactly `n` bytes, or null at a clean end-of-stream (0 bytes left). */
   async take(n: number): Promise<Uint8Array | null> {
     while (this.buffered < n && !this.done) {
@@ -335,11 +345,163 @@ function importTarget(rawName: string): string | null {
   for (const part of rawName.split("/")) {
     if (part === "" || part === ".") continue;
     if (part === "..") return null;
+    if (part.includes("\0")) return null;
     parts.push(part);
   }
   if (!parts.length) return null;
   if (parts[0] === "tmp") return null; /* in-memory scratch — never imported */
   return `/${parts.join("/")}`;
+}
+
+/** Symlinks may be absolute or contain ../, but must resolve inside the archive root. */
+function safeImportLink(entryName: string, rawLink: string): boolean {
+  if (!rawLink || rawLink.includes("\0")) return false;
+  const parts = rawLink.startsWith("/") ? [] : entryName.split("/").slice(0, -1).filter(Boolean);
+  for (const part of rawLink.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (!parts.length) return false;
+      parts.pop();
+    } else parts.push(part);
+  }
+  return true;
+}
+
+export interface SnapshotInspection {
+  /** Number of entries that the importer can restore, including directories and links. */
+  entries: number;
+  /** Bytes belonging to regular files in the archive. */
+  bytes: number;
+  /** Entries that will be refused or skipped (for example /tmp or device nodes). */
+  skipped: number;
+  /** A few safe archive paths for the confirmation screen. */
+  samplePaths: string[];
+}
+
+const inspections = new WeakMap<Blob, Promise<SnapshotInspection>>();
+const MAX_METADATA_BYTES = 1024 * 1024;
+
+function archiveReader(blob: Blob): Promise<ByteReader> {
+  return (async () => {
+    const head = new Uint8Array(await blob.slice(0, 2).arrayBuffer());
+    const gzipped = head.byteLength === 2 && head[0] === 0x1f && head[1] === 0x8b;
+    const stream = gzipped
+      ? blob.stream().pipeThrough(new DecompressionStream("gzip") as unknown as ReadableWritablePair<Uint8Array, Uint8Array>)
+      : blob.stream();
+    return new ByteReader(stream.getReader() as ReadableStreamDefaultReader<Uint8Array>);
+  })();
+}
+
+function checkedOctal(block: Uint8Array, at: number, len: number, field: string): number {
+  const raw = cstr(block, at, len).trim();
+  if (!raw) return 0;
+  if (!/^[0-7]+$/.test(raw)) throw new Error(`archive has an invalid ${field} field`);
+  const value = Number.parseInt(raw, 8);
+  if (!Number.isSafeInteger(value) || value < 0) throw new Error(`archive ${field} is too large`);
+  return value;
+}
+
+function verifyTarHeader(block: Uint8Array): void {
+  const expected = checkedOctal(block, 148, 8, "checksum");
+  let sum = 0;
+  for (let i = 0; i < block.byteLength; i++) sum += i >= 148 && i < 156 ? 0x20 : block[i];
+  if (sum !== expected) throw new Error("archive contains a damaged tar header (checksum mismatch)");
+}
+
+/**
+ * Fully read and validate the archive before any filesystem writes begin.
+ * The first pass checks checksums, payload lengths and the archive trailer;
+ * normal file contents are discarded in bounded chunks rather than buffered.
+ */
+export function inspectFsSnapshot(blob: Blob): Promise<SnapshotInspection> {
+  const cached = inspections.get(blob);
+  if (cached) return cached;
+  const inspection = (async (): Promise<SnapshotInspection> => {
+    const reader = await archiveReader(blob);
+    const result: SnapshotInspection = { entries: 0, bytes: 0, skipped: 0, samplePaths: [] };
+    let pendingName: string | null = null;
+    let pendingLink: string | null = null;
+    let zeroBlocks = 0;
+    let sawEntry = false;
+    let sawEnd = false;
+
+    for (;;) {
+      const block = await reader.take(512);
+      if (block === null) break;
+      if (block.every((value) => value === 0)) {
+        if (++zeroBlocks >= 2) sawEnd = true;
+        continue;
+      }
+      if (sawEnd) throw new Error("archive has data after its end marker");
+      zeroBlocks = 0;
+      verifyTarHeader(block);
+      const size = checkedOctal(block, 124, 12, "file size");
+      if (size > Number.MAX_SAFE_INTEGER - 511) throw new Error("archive entry is too large");
+      const padded = Math.ceil(size / 512) * 512;
+      const type = String.fromCharCode(block[156] || 0x30);
+      const readMetadata = async (): Promise<Uint8Array> => {
+        if (size > MAX_METADATA_BYTES) throw new Error("archive metadata entry is unreasonably large");
+        const payload = await reader.take(padded);
+        if (padded && !payload) throw new Error("archive ends mid-metadata entry");
+        return (payload ?? new Uint8Array(0)).subarray(0, size);
+      };
+      if (type === "L") {
+        pendingName = dec.decode(await readMetadata()).replace(/\0+$/, "");
+        continue;
+      }
+      if (type === "K") {
+        pendingLink = dec.decode(await readMetadata()).replace(/\0+$/, "");
+        continue;
+      }
+      if (type === "x" || type === "g") {
+        const payload = await readMetadata();
+        if (type === "x") {
+          const pax = parsePax(payload);
+          pendingName = pax.get("path") ?? pendingName;
+          pendingLink = pax.get("linkpath") ?? pendingLink;
+        }
+        continue;
+      }
+      const prefix = cstr(block, 345, 155);
+      const name = pendingName ?? (prefix ? `${prefix}/${cstr(block, 0, 100)}` : cstr(block, 0, 100));
+      const link = pendingLink ?? cstr(block, 157, 100);
+      pendingName = null;
+      pendingLink = null;
+      sawEntry = true;
+      const target = importTarget(name);
+      const directory = type === "5" || name.endsWith("/");
+      const regular = type === "0" || type === "7";
+      const symlink = type === "2";
+      const hardlink = type === "1";
+      if (!target) {
+        if (size) await reader.skip(padded);
+        const parts = name.split("/").filter((part) => part && part !== ".");
+        if (parts.length) result.skipped++;
+        continue;
+      }
+      if ((directory || symlink || hardlink) && size !== 0) throw new Error(`archive has unexpected data for ${name}`);
+      let restorable = false;
+      if (regular) {
+        result.entries++;
+        result.bytes += size;
+        if (!Number.isSafeInteger(result.bytes)) throw new Error("archive total size is too large");
+        restorable = true;
+      } else if (directory || (symlink && safeImportLink(name, link)) || (hardlink && importTarget(link))) {
+        result.entries++;
+        restorable = true;
+      } else result.skipped++;
+      if (restorable && result.samplePaths.length < 8) result.samplePaths.push(target);
+      if (size) await reader.skip(padded);
+    }
+
+    if (zeroBlocks === 1) throw new Error("archive has an incomplete end marker");
+    if (!sawEnd) throw new Error("archive is incomplete (missing tar end marker)");
+    if (!sawEntry) throw new Error("that file is not a tar archive (no entries found)");
+    return result;
+  })();
+  inspections.set(blob, inspection);
+  void inspection.catch(() => inspections.delete(blob));
+  return inspection;
 }
 
 /**
@@ -350,13 +512,12 @@ function importTarget(rawName: string): string | null {
  * long names via ustar prefix, GNU @LongLink and pax path= all work.
  */
 export async function importFsSnapshot(blob: Blob, onProgress?: (p: ExportProgress) => void): Promise<ImportResult> {
-  /* gzip or bare tar? The magic bytes say. */
-  const head = new Uint8Array(await blob.slice(0, 2).arrayBuffer());
-  const gzipped = head.byteLength === 2 && head[0] === 0x1f && head[1] === 0x8b;
-  const stream = gzipped
-    ? blob.stream().pipeThrough(new DecompressionStream("gzip") as unknown as ReadableWritablePair<Uint8Array, Uint8Array>)
-    : blob.stream();
-  const r = new ByteReader(stream.getReader() as ReadableStreamDefaultReader<Uint8Array>);
+  /* A malformed tail must never leave a half-imported tree. Validate the
+     entire immutable Blob before opening a write path; Settings can call
+     inspectFsSnapshot first to show a preview, and the cached result avoids
+     decompressing it twice before the actual restore. */
+  await inspectFsSnapshot(blob);
+  const r = await archiveReader(blob);
 
   /* Each directory is created exactly once, parents strictly first —
      memoised promises instead of racing concurrent mkdir -p calls. */
@@ -454,6 +615,11 @@ export async function importFsSnapshot(blob: Blob, onProgress?: (p: ExportProgre
       await fs.promises.chmod(target, mode || 0o755).catch(() => {});
       files++;
     } else if (type === "2") {
+      if (!safeImportLink(name, link)) {
+        logWarn("os", `import: refused symlink target "${link}" for ${name}`);
+        skipped++;
+        continue;
+      }
       await ensureDirOnce(target.slice(0, target.lastIndexOf("/")));
       await schedule(async () => {
         await fs.promises.rm(target, { recursive: true, force: true }).catch(() => {});

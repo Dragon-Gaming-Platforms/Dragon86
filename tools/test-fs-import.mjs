@@ -20,7 +20,7 @@ import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 
 const { configure, fs, InMemory } = await import("@zenfs/core");
-const { exportFsSnapshot, importFsSnapshot } = await import("../src/core/fs-export.ts");
+const { exportFsSnapshot, importFsSnapshot, inspectFsSnapshot } = await import("../src/core/fs-export.ts");
 
 let failed = 0;
 function check(name, ok, detail = "") {
@@ -167,6 +167,45 @@ for (const [label, format, gz] of [
   check("hostile: tmp/ entry skipped too", res.skipped === 2, `skipped=${res.skipped}`);
   check("hostile: evil.txt nowhere in /", !(await fs.promises.readdir("/")).some((n) => n.includes("evil")));
   check("hostile: good entry still imported", (await fs.promises.readFile("/srv/good.txt", "utf8")) === "fine");
+}
+
+/* ---------- malformed archives fail before any filesystem mutation ---------- */
+{
+  const dir = mkdtempSync(join(tmpdir(), "d86-preflight-"));
+  try {
+    writeFileSync(join(dir, "would-have-been-imported.txt"), "payload");
+    const tarPath = join(dir, "valid.tar");
+    execFileSync("tar", ["-cf", tarPath, "-C", dir, "would-have-been-imported.txt"]);
+    const valid = readFileSync(tarPath);
+    const preview = await inspectFsSnapshot(new Blob([valid]));
+    check("preflight: inspection counts entries and data bytes", preview.entries === 1 && preview.bytes === 7, `entries=${preview.entries}; bytes=${preview.bytes}`);
+    check("preflight: preview lists a safe sample path", preview.samplePaths.includes("/would-have-been-imported.txt"));
+    const corruptedHeader = Buffer.from(valid);
+    corruptedHeader[0] ^= 1; /* header bytes are checksum-protected */
+    await wipeRoot();
+    await fs.promises.mkdir("/home/user", { recursive: true });
+    await fs.promises.writeFile("/home/user/keep.txt", "unchanged");
+    let headerRejected = false;
+    try { await importFsSnapshot(new Blob([corruptedHeader])); } catch { headerRejected = true; }
+    check("preflight: damaged header checksum is rejected", headerRejected);
+    check("preflight: damaged header made no filesystem changes", (await fs.promises.readFile("/home/user/keep.txt", "utf8")) === "unchanged" && !(await fs.promises.readdir("/")).includes("would-have-been-imported.txt"));
+
+    const corruptedTrailer = Buffer.from(valid);
+    corruptedTrailer[corruptedTrailer.length - 1] = 1; /* non-zero data after the two-block tar terminator */
+    let trailerRejected = false;
+    try { await importFsSnapshot(new Blob([corruptedTrailer])); } catch { trailerRejected = true; }
+    check("preflight: damaged trailer is rejected", trailerRejected);
+    check("preflight: valid early entries were not partially applied", !(await fs.promises.readdir("/")).includes("would-have-been-imported.txt"));
+
+    const corruptedGzip = Buffer.from(gzipSync(valid));
+    corruptedGzip[corruptedGzip.length - 8] ^= 1; /* gzip CRC32 */
+    let gzipRejected = false;
+    try { await importFsSnapshot(new Blob([corruptedGzip])); } catch { gzipRejected = true; }
+    check("preflight: gzip CRC failure is rejected before restore", gzipRejected);
+    check("preflight: gzip failure left the filesystem untouched", !(await fs.promises.readdir("/")).includes("would-have-been-imported.txt"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 /* ---------- 5) garbage in → error out ---------- */
